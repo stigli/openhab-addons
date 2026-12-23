@@ -62,7 +62,7 @@ This binding supports 4 different things types
 
 Typically one defines either `tcp` or `serial` bridge, depending on the variant of Modbus slave.
 For each Modbus read request, a `poller` is defined.
-Finally, one ore more `data` things are introduced to extract relevant numbers from the raw Modbus data.
+Finally, one or more `data` things are introduced to extract relevant numbers from the raw Modbus data.
 For write-only communication, `data` things can be introduced directly as children of `tcp` or `serial` bridges.
 
 ## Binding Configuration
@@ -120,12 +120,13 @@ Advanced parameters
 | `reconnectAfterMillis`          |          | integer | `0`                | The connection is kept open at least the time specified here. Value of zero means that connection is disconnected after every MODBUS transaction. In milliseconds.                            |
 | `connectTimeoutMillis`          |          | integer | `10000`            | The maximum time that is waited when establishing the connection. Value of zero means that system/OS default is respected. In milliseconds.                                                   |
 | `enableDiscovery`               |          | boolean | false              | Enable auto-discovery feature. Effective only if a supporting extension has been installed.                                                                                                   |
+| `receiveTimeoutMillis`          |          | integer | `3000`             | Maximum time to wait for data to be received, in milliseconds. A value of zero disables the timeout.                                                                                          |
 
 **Note:** Advanced parameters must be equal for all `tcp` things sharing the same `host` and `port`.
 
 The advanced parameters have conservative defaults, meaning that they should work for most users.
 In some cases when extreme performance is required (e.g. poll period below 10 ms), one might want to decrease the delay parameters, especially `timeBetweenTransactionsMillis`.
-Similarly, with some slower devices on might need to increase the values.
+Similarly, with some slower devices one might need to increase the values.
 
 ### `serial` Thing
 
@@ -137,10 +138,10 @@ Basic parameters
 |-----------|---------|----------|--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---|
 | port      | text    | ✓        |                    | Serial port to use, for example `"/dev/ttyS0"` or `"COM1"`                                                                                                                                                 |   |
 | id        | integer |          | `1`                | Slave id. Also known as station address or unit identifier. See [Wikipedia](https://en.wikipedia.org/wiki/Modbus) and [simplymodbus](https://www.simplymodbus.ca/index.html) articles for more information |   |
-| baud      | integer | ✓        |                    | Baud of the connection. Valid values are: `75`, `110`, `300`, `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`.                                                                         |   |
-| stopBits  | text    | ✓        |                    | Stop bits. Valid values are: `"1.0"`, `"1.5"`, `"2.0"`.                                                                                                                                                    |   |
-| parity    | text    | ✓        |                    | Parity. Valid values are: `"none"`, `"even"`, `"odd"`.                                                                                                                                                     |   |
-| dataBits  | integer | ✓        |                    | Data bits. Valid values are: `5`, `6`, `7` and `8`.                                                                                                                                                        |   |
+| baud      | integer |          | `9600`             | Baud of the connection. Valid values are: `75`, `110`, `300`, `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`.                                                                         |   |
+| stopBits  | text    |          | `"1.0"`            | Stop bits. Valid values are: `"1.0"`, `"1.5"`, `"2.0"`.                                                                                                                                                    |   |
+| parity    | text    |          | `"none"`           | Parity. Valid values are: `"none"`, `"even"`, `"odd"`.                                                                                                                                                     |   |
+| dataBits  | integer |          | `8`                | Data bits. Valid values are: `5`, `6`, `7` and `8`.                                                                                                                                                        |   |
 | encoding  | text    |          | `"rtu"`            | Encoding. Valid values are: `"ascii"`, `"rtu"`, `"bin"`.                                                                                                                                                   |   |
 | echo      | boolean |          | `false`            | Flag for setting the RS485 echo mode. This controls whether we should try to read back whatever we send on the line, before reading the response. Valid values are: `true`, `false`.                       |   |
 
@@ -304,7 +305,7 @@ You can disable `autoupdate` as follows:
 Number  Temperature_Modbus_Livingroom                       "Temperature Living room [%.1f °C]"           <temperature>   { channel="modbus:data:siemensplc:holding:livingroom_temperature:number", autoupdate="false" }
 ```
 
-Main documentation on `autoupdate` in [Items section of openHAB docs](https://www.openhab.org/docs/configuration/items.html#item-definition-and-syntax).
+Main documentation on `autoupdate` in [Items section of openHAB docs](/docs/configuration/items.html#item-definition-and-syntax).
 
 ### Profiles
 
@@ -485,18 +486,16 @@ Commands passed to openHAB items that are bound to a [data channel](#channels) a
 
 1. Command is sent to openHAB item, that is bound to a [data channel](#channels).
 Command must be such that it is accepted by the item in the first place
-1. Command is converted to string (e.g. `"3.14"`) and passed to the transformation.
-Note that in case `readTransform="default"`, a default transformation provided by the binding is used.
-  See [Transformations](#transformations) section for more details.
-1. We try to convert transformation output to number (`DecimalType`), `OPEN`/`CLOSED` (`OpenClosedType`), and `ON`/`OFF` (`OnOffType`); in this order.
-  First successful conversion is stored.
-  For example, `"3.14"` would convert to number (`DecimalType`), while `"CLOSED"` would convert to `CLOSED` (of `OpenClosedType`).'
-In case all conversions fail, the command is discarded and nothing is written to the Modbus slave.
+1. Unless `writeTransform="default"`, the command is converted to a string (e.g. `"3.14"`) and passed to the transformation.
+  With `writeTransform="default"`, the original command is used unchanged.
+  See [Transformations](#transformations) for more details.
+1. Non-JSON transformation output is parsed as a number (`DecimalType`) or `ON`/`OFF` (`OnOffType`), in that order.
+  For example, `"3.14"` becomes a number and `"OFF"` becomes `OnOffType.OFF`.
+  Transformed `"OPEN"` and `"CLOSED"` values are not accepted as write commands. If parsing fails, nothing is written to the Modbus slave.
 1. Next step depends on the `writeType`:
-   - `writeType="coil"`: the command from the transformation is converted to boolean.
-     Non-zero numbers, `ON`, and `OPEN` are considered `true`; and rest as `false`.
-   - `writeType="holding"`: First, the command from the transformation is converted `1`/`0` number in case of `OPEN`/`ON` or `CLOSED`/`OFF`. The number is converted to one or more registers using `writeValueType`.
-   For example, number `3.14` would be converted to two registers when `writeValueType="float32"`: [0x4048, 0xF5C3].
+   - `writeType="coil"`: the command is converted to a boolean. Non-zero numbers and `ON` become `true`; zero and `OFF` become `false`. Commands that cannot be converted are discarded.
+   - `writeType="holding"`: `ON` and `OFF` are converted to `1` and `0`. The number is converted to one or more registers using `writeValueType`.
+     For example, number `3.14` becomes two registers when `writeValueType="float32"`: [0x4048, 0xF5C3].
 1. Boolean (`writeType="coil"`) or registers (`writeType="holding"`) are written to the Modbus slave using `FC05`, `FC06`, `FC15`, or `FC16`, depending on the value of `writeMultipleEvenWithSingleRegisterOrCoil`.
   Write address is specified by `writeStart`.
 
@@ -577,7 +576,7 @@ There are three different format to specify the configuration:
 1. `"SERVICENAME(ARG)"` for calling a transformation service. The transformation receives the extracted number as input. This is useful for applying complex arithmetic of the polled data before it is used in openHAB. See examples for more details.
 1. Any other value is interpreted as static text, in which case the actual content of the polled value is ignored. Transformation result is always the same. The transformation output is converted to best-effort-basis to the states accepted by the item.
 
-Consult [background documentation on items](https://www.openhab.org/docs/concepts/items.html) to understand accepted data types (state) by each item.
+Consult [background documentation on items](/docs/concepts/items.html) to understand accepted data types (state) by each item.
 
 #### Transform On Write
 
@@ -591,17 +590,17 @@ There are three different format to specify the configuration:
 
 #### Example: Inverting Binary Data On Read And Write
 
-This example transformation is able to invert "boolean" input.
-In this case, boolean input is considered to be either number `0`/`1`, `ON`/`OFF`, or `OPEN`/`CLOSED`.
+This example transformation inverts binary input represented as `0`/`1` or `ON`/`OFF`.
+It returns `0` or `1`, which can be used for both read and write transformations.
 
 ```javascript
 // function to invert Modbus binary states
 // variable "input" contains data passed by openHAB
 (function(inputData) {
     var out = inputData ;      // allow UNDEF to pass through
-    if (inputData == '1' || inputData == 'ON' || inputData == 'OPEN') {
-        out = '0' ;  // change to OFF or OPEN depending on your Item type
-    } else if (inputData == '0' || inputData == 'OFF' || inputData == 'CLOSED') {
+    if (inputData == '1' || inputData == 'ON') {
+        out = '0' ;
+    } else if (inputData == '0' || inputData == 'OFF') {
         out = '1' ;
     }
     return out ;      // return a string
@@ -1008,7 +1007,7 @@ It is also possible to use `REFRESH` command to ask the binding to update more f
 import org.eclipse.xtext.xbase.lib.Procedures
 import org.openhab.core.types.RefreshType
 
-val Procedures$Procedure0 refreshData = [ |
+val Procedures$Procedure0 refreshData = [
     // Refresh SetTemperature. In fact, all data things in the same poller are refreshed
     SetTemperature.sendCommand(RefreshType.REFRESH)
     return null
@@ -1305,7 +1304,7 @@ Enable `DEBUG` or `TRACE` (even more verbose) logging for the loggers named:
 - `org.openhab.core.io.transport.modbus`
 - `net.wimpi.modbus`
 
-Consult [openHAB logging documentation](https://www.openhab.org/docs/administration/logging.html#defining-what-to-log) for more information.
+Consult [openHAB logging documentation](/docs/administration/logging.html#defining-what-to-log) for more information.
 
 ## For Developers
 

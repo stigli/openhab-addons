@@ -16,6 +16,9 @@ import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,6 +31,7 @@ import java.util.Map;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -38,30 +42,51 @@ import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellySettings
 import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellySettingsLight;
 import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellySettingsRgbwLight;
 import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellySettingsStatus;
-import org.openhab.binding.shelly.internal.api2.Shelly2ApiJsonDTO.Shelly2DeviceStatus.Shelly2DeviceStatusLight;
-import org.openhab.binding.shelly.internal.api2.Shelly2ApiJsonDTO.Shelly2DeviceStatus.Shelly2DeviceStatusResult;
-import org.openhab.binding.shelly.internal.api2.Shelly2ApiJsonDTO.Shelly2DeviceStatus.Shelly2DeviceStatusResult.Shelly2RGBWStatus;
+import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellyShortLightStatus;
+import org.openhab.binding.shelly.internal.api2.dto.Shelly2StatusJsonDTO.Shelly2DeviceStatus.Shelly2DeviceStatusResult;
+import org.openhab.binding.shelly.internal.api2.dto.Shelly2StatusJsonDTO.Shelly2DeviceStatusTemp;
+import org.openhab.binding.shelly.internal.api2.dto.ShellyLightJsonDTO.Shelly2DaliScanStatus;
+import org.openhab.binding.shelly.internal.api2.dto.ShellyLightJsonDTO.Shelly2DaliStatus;
+import org.openhab.binding.shelly.internal.api2.dto.ShellyLightJsonDTO.Shelly2DeviceStatusLight;
+import org.openhab.binding.shelly.internal.api2.dto.ShellyLightJsonDTO.Shelly2RGBWStatus;
+import org.openhab.binding.shelly.internal.api2.dto.ShellyMeterJsonDTO.Shelly2Energy;
 import org.openhab.binding.shelly.internal.config.ShellyApiConfiguration;
 import org.openhab.binding.shelly.internal.config.ShellyBindingConfiguration;
 import org.openhab.binding.shelly.internal.config.ShellyBindingRuntimeConfig;
+import org.openhab.binding.shelly.internal.handler.ShellyTestLightHandler;
 import org.openhab.binding.shelly.internal.handler.ShellyThingInterface;
+import org.openhab.binding.shelly.internal.provider.ShellyChannelDefinitions;
+import org.openhab.binding.shelly.internal.provider.ShellyTranslationProvider;
+import org.openhab.core.library.types.DecimalType;
 import org.openhab.core.library.types.OnOffType;
+import org.openhab.core.library.types.PercentType;
 import org.openhab.core.net.NetworkAddressChangeListener;
 import org.openhab.core.net.NetworkAddressService;
+import org.openhab.core.thing.Thing;
 import org.openhab.core.thing.ThingTypeUID;
+import org.openhab.core.thing.ThingUID;
 import org.openhab.core.types.State;
 
 /**
  * Covers {@link Shelly2ApiClient#fillDeviceStatus} for RGBW2 devices, i.e. the light-mode
  * ({@code light:N}/{@code cct:N}) and color-mode ({@code rgbw:0}/{@code rgb:0}) status dispatch added for
  * Plus RGBW PM / Pro RGBWW PM. Exercises {@code updateLightModeStatus} and {@code updateRGBWStatus} without
- * a real HTTP/WebSocket connection by mocking {@link ShellyThingInterface#getProfile()}.
+ * a real HTTP/WebSocket connection by mocking {@link ShellyThingInterface#getProfile()}. Also covers the
+ * DALI bus diagnostics ({@code dali}) status dispatch via {@code updateDaliStatus}.
  *
  * @author Markus Michels - Initial contribution
  */
 @NonNullByDefault
 @ExtendWith(MockitoExtension.class)
+@SuppressWarnings({ "null" })
 public class Shelly2ApiClientLightStatusTest {
+
+    @BeforeAll
+    static void initChannelDefinitions() {
+        ShellyTranslationProvider messages = mock(ShellyTranslationProvider.class);
+        when(messages.get(anyString(), any(Object[].class))).thenAnswer(i -> i.getArgument(0));
+        new ShellyChannelDefinitions(messages);
+    }
 
     @Mock
     private @NonNullByDefault({}) ShellyThingInterface thing;
@@ -168,6 +193,29 @@ public class Shelly2ApiClientLightStatusTest {
         return profile;
     }
 
+    private ShellyDeviceProfile plusRgbwPmProfile(String rawProfile, int numLights, int numMeters) {
+        ShellyDeviceProfile profile = new ShellyDeviceProfile(new ThingTypeUID("shelly", "shellyplusrgbwpm"));
+        profile.isRGBW2 = true;
+        profile.inColor = SHELLY2_PROFILE_RGB.equals(rawProfile) || SHELLY2_PROFILE_RGBW.equals(rawProfile);
+        profile.device.profile = rawProfile;
+        profile.numMeters = numMeters;
+        ShellySettingsStatus status = profile.status;
+        ArrayList<ShellySettingsLight> lights = new ArrayList<>();
+        ArrayList<ShellySettingsRgbwLight> settingsLights = new ArrayList<>();
+        for (int i = 0; i < numLights; i++) {
+            lights.add(new ShellySettingsLight());
+            settingsLights.add(new ShellySettingsRgbwLight());
+        }
+        status.lights = lights;
+        profile.settings.lights = settingsLights;
+        ArrayList<ShellySettingsEMeter> emeters = new ArrayList<>();
+        for (int i = 0; i < numMeters; i++) {
+            emeters.add(new ShellySettingsEMeter());
+        }
+        status.emeters = emeters;
+        return profile;
+    }
+
     private Shelly2RGBWStatus rgbwStatusWithMeter(double apower, double totalWh, double voltage, double current) {
         Shelly2RGBWStatus rgbw = new Shelly2RGBWStatus();
         rgbw.id = 0;
@@ -193,6 +241,112 @@ public class Shelly2ApiClientLightStatusTest {
         return ls;
     }
 
+    private ShellyDeviceProfile dimmerProfile(int numChannels) {
+        ShellyDeviceProfile profile = new ShellyDeviceProfile(new ThingTypeUID("shelly", "shellyplusdimmer"));
+        profile.isDimmer = true;
+        ShellySettingsStatus status = profile.status;
+        ArrayList<ShellyShortLightStatus> dimmers = new ArrayList<>();
+        for (int i = 0; i < numChannels; i++) {
+            dimmers.add(new ShellyShortLightStatus());
+        }
+        status.dimmers = dimmers;
+        return profile;
+    }
+
+    @Test
+    void daliStatusPushesDeviceCountAndScanActiveChannels() throws ShellyApiException {
+        ShellyDeviceProfile profile = dimmerProfile(1);
+        Shelly2ApiClient client = newClient(profile);
+        when(thing.areChannelsCreated()).thenReturn(true);
+        when(thing.updateChannel(anyString(), anyString(), any(State.class))).thenReturn(true);
+
+        Shelly2DaliScanStatus scan = new Shelly2DaliScanStatus();
+        scan.startedAt = 123.0;
+        Shelly2DaliStatus dali = new Shelly2DaliStatus();
+        dali.cgCount = 3;
+        dali.scan = scan;
+
+        Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
+        result.dali = dali;
+        result.light0 = lightStatus(0, true, 55.0);
+
+        client.fillDeviceStatus(profile.status, result, true);
+
+        assertThat(profile.status.daliCgCount, is(3));
+        assertThat(profile.status.daliScanActive, is(true));
+        verify(thing).updateChannel(CHANNEL_GROUP_DIMMER_CONTROL, CHANNEL_DALI_DEVICES, new DecimalType(3));
+        verify(thing).updateChannel(CHANNEL_GROUP_DIMMER_CONTROL, CHANNEL_DALI_SCAN_ACTIVE, OnOffType.ON);
+    }
+
+    @Test
+    void daliStatusReportsScanInactiveWhenNoScanRunning() throws ShellyApiException {
+        ShellyDeviceProfile profile = dimmerProfile(1);
+        Shelly2ApiClient client = newClient(profile);
+        when(thing.areChannelsCreated()).thenReturn(true);
+        when(thing.updateChannel(anyString(), anyString(), any(State.class))).thenReturn(true);
+
+        Shelly2DaliStatus dali = new Shelly2DaliStatus();
+        dali.cgCount = 2;
+
+        Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
+        result.dali = dali;
+        result.light0 = lightStatus(0, true, 55.0);
+
+        client.fillDeviceStatus(profile.status, result, true);
+
+        assertThat(profile.status.daliCgCount, is(2));
+        assertThat(profile.status.daliScanActive, is(false));
+        verify(thing).updateChannel(CHANNEL_GROUP_DIMMER_CONTROL, CHANNEL_DALI_SCAN_ACTIVE, OnOffType.OFF);
+    }
+
+    @Test
+    void daliChannelsAreCreatedOnFirstStatusRefreshBeforeDimmerChannelCreation() throws ShellyApiException {
+        ShellyDeviceProfile profile = dimmerProfile(1);
+        Shelly2ApiClient client = newClient(profile);
+        when(thing.areChannelsCreated()).thenReturn(false);
+        Thing ohThing = mock(Thing.class);
+        when(ohThing.getUID()).thenReturn(new ThingUID("shelly", "shellyplusdalidimmer", "test"));
+        when(thing.getThing()).thenReturn(ohThing);
+
+        Shelly2DaliStatus dali = new Shelly2DaliStatus();
+        dali.cgCount = 1;
+
+        Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
+        result.dali = dali;
+        result.light0 = lightStatus(0, true, 55.0);
+
+        client.fillDeviceStatus(profile.status, result, true);
+
+        verify(thing).updateChannelDefinitions(
+                argThat(channels -> channels.containsKey(CHANNEL_GROUP_DIMMER_CONTROL + "#" + CHANNEL_DALI_DEVICES)));
+    }
+
+    @Test
+    void dimmerInnerTempReflectsLatestReadingNotHistoricalMaximum() throws ShellyApiException {
+        ShellyDeviceProfile profile = dimmerProfile(1);
+        Shelly2ApiClient client = newClient(profile);
+
+        Shelly2DeviceStatusLight hot = lightStatus(0, true, 55.0);
+        hot.temperature = deviceTemp(50.0);
+        Shelly2DeviceStatusResult resultHot = new Shelly2DeviceStatusResult();
+        resultHot.light0 = hot;
+        client.fillDeviceStatus(profile.status, resultHot, false);
+
+        Shelly2DeviceStatusLight cooler = lightStatus(0, true, 55.0);
+        cooler.temperature = deviceTemp(40.0);
+        Shelly2DeviceStatusResult resultCooler = new Shelly2DeviceStatusResult();
+        resultCooler.light0 = cooler;
+        client.fillDeviceStatus(profile.status, resultCooler, false);
+
+        assertThat(profile.status.tmp.tC, is(40.0));
+    }
+
+    private Shelly2DeviceStatusTemp deviceTemp(double tC) {
+        Shelly2DeviceStatusTemp temp = new Shelly2DeviceStatusTemp();
+        temp.tC = tC;
+        return temp;
+    }
+
     @Test
     void lightProfileUpdatesBrightnessAndOnStatePerChannel() throws ShellyApiException {
         ShellyDeviceProfile profile = lightModeProfile(4);
@@ -215,10 +369,15 @@ public class Shelly2ApiClientLightStatusTest {
 
     @Test
     void lightModeStatusPushesChannelUpdatesWhenRequested() throws ShellyApiException {
-        ShellyDeviceProfile profile = lightModeProfile(2);
-        Shelly2ApiClient client = newClient(profile);
-        when(thing.areChannelsCreated()).thenReturn(true);
-        when(thing.updateChannel(anyString(), anyString(), any(State.class))).thenReturn(true);
+        ThingTypeUID thingTypeUID = new ThingTypeUID("shelly", "shellyplusrgbwpm");
+        ShellyDeviceProfile profile = proRgbwwPmProfile(SHELLY2_PROFILE_LIGHT, 2, 1);
+        ShellyTestLightHandler handler = ShellyTestLightHandler.create(thingTypeUID);
+        profile.device.profile = SHELLY2_PROFILE_LIGHT;
+        handler.setProfile(profile);
+        handler.addLightModel(1, thingTypeUID, profile, 10.0);
+        handler.addLightModel(2, thingTypeUID, profile, 10.0);
+
+        Shelly2ApiClient client = new Shelly2ApiClient("test", discoveryConfig(), handler);
 
         Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
         result.light0 = lightStatus(0, true, 55.0);
@@ -226,24 +385,32 @@ public class Shelly2ApiClientLightStatusTest {
         boolean updated = client.fillDeviceStatus(profile.status, result, true);
 
         assertThat(updated, is(true));
-        verify(thing).updateChannel(CHANNEL_GROUP_LIGHT_INDEX + "1", CHANNEL_BRIGHTNESS + "$Switch", OnOffType.ON);
-        verify(thing, never()).updateChannel(CHANNEL_GROUP_LIGHT_INDEX + "1", CHANNEL_LIGHT_POWER, OnOffType.ON);
+        assertThat(handler.getChannelUpdates().get(CHANNEL_GROUP_LIGHT_INDEX + "1#" + CHANNEL_BRIGHTNESS),
+                is(new PercentType(55)));
+        assertThat(handler.getChannelUpdates().get(CHANNEL_GROUP_LIGHT_INDEX + "1#" + CHANNEL_LIGHT_POWER),
+                is(nullValue()));
     }
 
     @Test
     void lightModeStatusSignalsWatchdogEvenWhenNoChannelChanged() throws ShellyApiException {
-        ShellyDeviceProfile profile = lightModeProfile(1);
-        Shelly2ApiClient client = newClient(profile);
-        when(thing.areChannelsCreated()).thenReturn(true);
-        when(thing.updateChannel(anyString(), anyString(), any(State.class))).thenReturn(false);
+        ThingTypeUID thingTypeUID = new ThingTypeUID("shelly", "shellyplusrgbwpm");
+        ShellyDeviceProfile profile = proRgbwwPmProfile(SHELLY2_PROFILE_LIGHT, 1, 1);
+        ShellyTestLightHandler handler = ShellyTestLightHandler.create(thingTypeUID);
+        handler.setProfile(profile);
+        handler.addLightModel(1, thingTypeUID, profile, 10.0);
+
+        Shelly2ApiClient client = new Shelly2ApiClient("test", discoveryConfig(), handler);
 
         Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
         result.light0 = lightStatus(0, true, 55.0);
 
         boolean updated = client.fillDeviceStatus(profile.status, result, true);
 
+        // updateLightModeStatus always signals "processed" for watchdog purposes, independent of
+        // whether the channel push itself (verified below) reports a changed value.
         assertThat(updated, is(true));
-        verify(thing).updateChannel(CHANNEL_GROUP_LIGHT_CONTROL, CHANNEL_BRIGHTNESS + "$Switch", OnOffType.ON);
+        assertThat(handler.getChannelUpdates().get(CHANNEL_GROUP_LIGHT_INDEX + "1#" + CHANNEL_BRIGHTNESS),
+                is(new PercentType(55)));
     }
 
     @Test
@@ -375,6 +542,42 @@ public class Shelly2ApiClientLightStatusTest {
         List<ShellySettingsEMeter> emeters = profile.status.emeters;
         assertThat(emeters.get(0).power, is(20.0));
         assertThat(emeters.get(0).total, is(200.0));
+    }
+
+    @Test
+    void plusRgbwPmColorModePopulatesMeterSlotForRgbwComponent() throws ShellyApiException {
+        ShellyDeviceProfile profile = plusRgbwPmProfile(SHELLY2_PROFILE_RGBW, 1, 1);
+        Shelly2ApiClient client = newClient(profile);
+
+        Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
+        result.rgbw0 = rgbwStatusWithMeter(18.0, 180.0, 230.0, 0.09);
+
+        client.fillDeviceStatus(profile.status, result, false);
+
+        List<ShellySettingsEMeter> emeters = profile.status.emeters;
+        assertThat(emeters.get(0).power, is(18.0));
+        assertThat(emeters.get(0).total, is(180.0));
+    }
+
+    @Test
+    void plusRgbwPmLightProfilePopulatesMeterSlotForEachChannel() throws ShellyApiException {
+        ShellyDeviceProfile profile = plusRgbwPmProfile(SHELLY2_PROFILE_LIGHT, 4, 4);
+        Shelly2ApiClient client = newClient(profile);
+
+        Shelly2DeviceStatusResult result = new Shelly2DeviceStatusResult();
+        result.light0 = lightStatusWithMeter(0, 3.0, 30.0, 228.0, 0.01);
+        result.light1 = lightStatusWithMeter(1, 4.0, 40.0, 228.0, 0.02);
+        result.light2 = lightStatusWithMeter(2, 5.0, 50.0, 228.0, 0.03);
+        result.light3 = lightStatusWithMeter(3, 6.0, 60.0, 228.0, 0.04);
+
+        client.fillDeviceStatus(profile.status, result, false);
+
+        List<ShellySettingsEMeter> emeters = profile.status.emeters;
+        assertThat(emeters.get(0).power, is(3.0));
+        assertThat(emeters.get(1).power, is(4.0));
+        assertThat(emeters.get(2).power, is(5.0));
+        assertThat(emeters.get(3).power, is(6.0));
+        assertThat(emeters.get(3).total, is(60.0));
     }
 
     @Test

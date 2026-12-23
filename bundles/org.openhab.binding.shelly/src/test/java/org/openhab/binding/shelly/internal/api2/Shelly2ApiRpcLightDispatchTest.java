@@ -14,6 +14,7 @@ package org.openhab.binding.shelly.internal.api2;
 
 import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 import static org.openhab.binding.shelly.internal.api.ShellyApiLightUtil.*;
 import static org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.*;
@@ -22,6 +23,7 @@ import static org.openhab.binding.shelly.internal.api2.Shelly2ApiJsonDTO.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
@@ -35,8 +37,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.openhab.binding.shelly.internal.api.ShellyApiException;
 import org.openhab.binding.shelly.internal.api.ShellyDeviceProfile;
 import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellySettingsRgbwLight;
-import org.openhab.binding.shelly.internal.api2.Shelly2ApiJsonDTO.Shelly2DeviceStatus.Shelly2DeviceStatusLight;
 import org.openhab.binding.shelly.internal.api2.Shelly2ApiJsonDTO.Shelly2RpcRequest.Shelly2RpcRequestParams;
+import org.openhab.binding.shelly.internal.api2.dto.Shelly2ConfigJsonDTO.Shelly2ConfigParms;
+import org.openhab.binding.shelly.internal.api2.dto.ShellyLightJsonDTO.Shelly2DeviceStatusLight;
 import org.openhab.binding.shelly.internal.config.ShellyApiConfiguration;
 import org.openhab.binding.shelly.internal.config.ShellyBindingConfiguration;
 import org.openhab.binding.shelly.internal.config.ShellyBindingRuntimeConfig;
@@ -99,6 +102,10 @@ public class Shelly2ApiRpcLightDispatchTest {
 
         Shelly2RpcRequestParams lastParams() {
             return calledParams.get(calledParams.size() - 1);
+        }
+
+        Shelly2ConfigParms lastConfig() {
+            return Objects.requireNonNull(lastParams().config);
         }
     }
 
@@ -338,8 +345,8 @@ public class Shelly2ApiRpcLightDispatchTest {
         rpc.setAutoTimer(0, SHELLY_TIMER_AUTOON, 30);
 
         assertThat(rpc.lastMethod(), is(SHELLYRPC_METHOD_RGBW_SETCONFIG));
-        assertThat(rpc.lastParams().config.autoOn, is(true));
-        assertThat(rpc.lastParams().config.autoOnDelay, is(30.0));
+        assertThat(rpc.lastConfig().autoOn, is(true));
+        assertThat(rpc.lastConfig().autoOnDelay, is(30.0));
     }
 
     @Test
@@ -348,8 +355,8 @@ public class Shelly2ApiRpcLightDispatchTest {
         rpc.setAutoTimer(0, SHELLY_TIMER_AUTOOFF, 15);
 
         assertThat(rpc.lastMethod(), is(SHELLYRPC_METHOD_RGB_SETCONFIG));
-        assertThat(rpc.lastParams().config.autoOff, is(true));
-        assertThat(rpc.lastParams().config.autoOffDelay, is(15.0));
+        assertThat(rpc.lastConfig().autoOff, is(true));
+        assertThat(rpc.lastConfig().autoOffDelay, is(15.0));
     }
 
     @Test
@@ -358,7 +365,17 @@ public class Shelly2ApiRpcLightDispatchTest {
         rpc.setAutoTimer(2, SHELLY_TIMER_AUTOON, 10);
 
         assertThat(rpc.lastMethod(), is(SHELLYRPC_METHOD_LIGHT_SETCONFIG));
-        assertThat(rpc.lastParams().config.autoOn, is(true));
+        assertThat(rpc.lastConfig().autoOn, is(true));
+    }
+
+    @Test
+    void setAutoTimerNonLightProfileFallsBackToSwitchSetConfig() throws ShellyApiException {
+        StubApiRpc rpc = newRpc(new ShellyDeviceProfile(new ThingTypeUID("shelly", "shellyplus1pm")));
+        rpc.setAutoTimer(0, SHELLY_TIMER_AUTOON, 30);
+
+        assertThat(rpc.lastMethod(), is(SHELLYRPC_METHOD_SWITCH_SETCONFIG));
+        assertThat(rpc.lastParams().id, is(0));
+        assertThat(rpc.lastConfig().autoOn, is(true));
     }
 
     @Test
@@ -471,5 +488,46 @@ public class Shelly2ApiRpcLightDispatchTest {
         assertThat(rpc.calledParams.get(0).id, is(0)); // settings.lights[0] -> RGB:0
         assertThat(rpc.calledParams.get(1).id, is(0)); // settings.lights[1] -> Light:0
         assertThat(rpc.calledParams.get(2).id, is(1)); // settings.lights[2] -> Light:1, not Light:2
+    }
+
+    @Test
+    void supportsMeterResetOnlyOnLightComponents() {
+        assertThat(lightModeProfile(4).supportsMeterReset(3), is(true));
+        assertThat(colorModeProfile(SHELLY2_PROFILE_RGB).supportsMeterReset(0), is(false));
+        assertThat(colorModeProfile(SHELLY2_PROFILE_RGBW).supportsMeterReset(0), is(false));
+        assertThat(rgbcctProfile().supportsMeterReset(0), is(false));
+        assertThat(cctx2Profile(2).supportsMeterReset(1), is(false));
+        assertThat(rgbx2lightProfile().supportsMeterReset(0), is(false));
+        assertThat(rgbx2lightProfile().supportsMeterReset(1), is(true));
+        assertThat(rgbx2lightProfile().supportsMeterReset(2), is(true));
+        assertThat(rgbx2lightProfile().supportsMeterReset(3), is(false));
+    }
+
+    @Test
+    void resetMeterTotalSendsLightResetCountersWithComponentLocalId() throws ShellyApiException {
+        assertResetSentToLight(lightModeProfile(4), 2, 2);
+        assertResetSentToLight(rgbx2lightProfile(), 2, 1);
+    }
+
+    @Test
+    void resetMeterTotalOnComponentWithoutResetApiIsRejectedWithoutRpcCall() {
+        assertResetRejected(colorModeProfile(SHELLY2_PROFILE_RGBW), 0);
+        assertResetRejected(rgbx2lightProfile(), 0);
+    }
+
+    private void assertResetSentToLight(ShellyDeviceProfile profile, int meterIdx, int componentId)
+            throws ShellyApiException {
+        StubApiRpc rpc = newRpc(profile);
+        rpc.resetMeterTotal(meterIdx);
+
+        assertThat(rpc.lastMethod(), is(SHELLYRPC_METHOD_LIGHT_RESETCOUNTERS));
+        assertThat(rpc.lastParams().id, is(componentId));
+    }
+
+    private void assertResetRejected(ShellyDeviceProfile profile, int meterIdx) {
+        StubApiRpc rpc = newRpc(profile);
+
+        assertThrows(ShellyApiException.class, () -> rpc.resetMeterTotal(meterIdx));
+        assertThat(rpc.calledMethods.isEmpty(), is(true));
     }
 }

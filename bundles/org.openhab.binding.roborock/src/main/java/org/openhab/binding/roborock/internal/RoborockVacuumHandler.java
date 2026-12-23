@@ -26,9 +26,8 @@ import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -106,7 +105,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSyntaxException;
 
 /**
@@ -123,8 +121,6 @@ public class RoborockVacuumHandler extends BaseThingHandler {
     private static final long MAP_DOWNLOAD_TIMEOUT_MS = 30_000L;
 
     private final Logger logger = LoggerFactory.getLogger(RoborockVacuumHandler.class);
-
-    private static final String ROOM_NAME_NOT_FOUND = "Not found";
 
     private @Nullable RoborockAccountHandler bridgeHandler;
     private final SchedulerTask initTask;
@@ -171,14 +167,6 @@ public class RoborockVacuumHandler extends BaseThingHandler {
     private final MapUpdateDeduplicator mapUpdateDeduplicator = new MapUpdateDeduplicator();
     private final Map<Integer, CompletableFuture<byte[]>> pendingRrMapDownloads = new ConcurrentHashMap<>();
 
-    private static final Set<RobotCapabilities> FEATURES_CHANNELS = Collections.unmodifiableSet(
-            EnumSet.of(RobotCapabilities.SEGMENT_STATUS, RobotCapabilities.MAP_STATUS, RobotCapabilities.LED_STATUS,
-                    RobotCapabilities.CARPET_MODE, RobotCapabilities.FW_FEATURES, RobotCapabilities.ROOM_MAPPING,
-                    RobotCapabilities.MULTI_MAP_LIST, RobotCapabilities.CUSTOMIZE_CLEAN_MODE,
-                    RobotCapabilities.COLLECT_DUST, RobotCapabilities.CLEAN_MOP_START, RobotCapabilities.CLEAN_MOP_STOP,
-                    RobotCapabilities.MOP_DRYING, RobotCapabilities.MOP_DRYING_REMAINING_TIME,
-                    RobotCapabilities.DOCK_STATE_ID, RobotCapabilities.CLEAN_PERCENT));
-
     public RoborockVacuumHandler(Thing thing, ChannelTypeRegistry channelTypeRegistry,
             RoborockStateDescriptionOptionProvider stateDescriptionProvider) {
         super(thing);
@@ -198,7 +186,7 @@ public class RoborockVacuumHandler extends BaseThingHandler {
         try {
             return localBridge.getToken();
         } catch (IllegalStateException e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE, e.getMessage());
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE, e.getMessage());
             return "";
         }
     }
@@ -351,7 +339,11 @@ public class RoborockVacuumHandler extends BaseThingHandler {
                 return;
             }
             if (channelUID.getId().equals(CHANNEL_CONSUMABLE_RESET)) {
-                sendRPCCommand(COMMAND_CONSUMABLES_RESET, "[" + command.toString() + "]");
+                String consumable = command.toString();
+                if (!"none".equals(consumable)) {
+                    consumable = consumable.replace('-', '_');
+                    sendRPCCommand(COMMAND_CONSUMABLES_RESET, gson.toJson(List.of(consumable)));
+                }
                 updateState(CHANNEL_CONSUMABLE_RESET, new StringType("none"));
             }
 
@@ -400,9 +392,13 @@ public class RoborockVacuumHandler extends BaseThingHandler {
         cloudMetadataRefreshDisabledLogged = false;
         mapUpdateDeduplicator.reset();
 
-        if (!(getBridge() instanceof Bridge bridge
-                && bridge.getHandler() instanceof RoborockAccountHandler accountHandler)) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-bridge");
+        Bridge bridge = getBridge();
+        if (bridge == null) {
+            logger.debug("Bridge unavailable while initializing Thing: {}", thing.getUID());
+            return;
+        }
+        if (!(bridge.getHandler() instanceof RoborockAccountHandler accountHandler)) {
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-bridge");
             return;
         }
         bridgeHandler = accountHandler;
@@ -472,7 +468,7 @@ public class RoborockVacuumHandler extends BaseThingHandler {
         statusPollTask.schedule(delaySeconds);
     }
 
-    private void initDevice() {
+    void initDevice() {
         RoborockAccountHandler localBridgeHandler = bridgeHandler;
         if (localBridgeHandler != null) {
             if (token.isEmpty()) {
@@ -486,16 +482,20 @@ public class RoborockVacuumHandler extends BaseThingHandler {
                         }
                     }
                 } else {
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE,
-                            "@text/offline.conf-error.no-token");
+                    updateStatus(ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-token");
                     return;
                 }
             }
 
-            scheduleNextPoll(-1);
-            updateStatus(ThingStatus.ONLINE);
+            if (communicationMode == RoborockCommunicationMode.CLOUD) {
+                // whether the vacuum is online is only known from the cloud, which the poll asks right away
+                scheduleNextPoll(0);
+            } else {
+                scheduleNextPoll(-1);
+                updateStatus(ThingStatus.ONLINE);
+            }
         } else {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-token");
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-token");
         }
     }
 
@@ -526,7 +526,7 @@ public class RoborockVacuumHandler extends BaseThingHandler {
             initTask.submit();
         } else if (bridgeStatusInfo.getStatus() == ThingStatus.OFFLINE) {
             teardown(false);
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE);
         }
     }
 
@@ -545,9 +545,12 @@ public class RoborockVacuumHandler extends BaseThingHandler {
                     if (!q10) {
                         sendAllMqttCommands();
                     }
+                } else if (communicationMode == RoborockCommunicationMode.CLOUD) {
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.vac-offline");
                 } else {
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                            "@text/offline.comm-error.vac-offline");
+                    // in direct mode the vacuum may be reachable locally while it is not connected to the cloud
+                    logger.debug("{}: the cloud reports the vacuum offline, keeping the status in direct mode",
+                            config.duid);
                 }
             }
         }
@@ -561,10 +564,10 @@ public class RoborockVacuumHandler extends BaseThingHandler {
         return localBridgeHandler != null && localBridgeHandler.getThing().getStatus() == ThingStatus.ONLINE;
     }
 
-    private void pollData() {
+    void pollData() {
         RoborockAccountHandler localBridgeHandler = bridgeHandler;
         if (localBridgeHandler == null || !isBridgeSessionValid()) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-bridge");
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE, "@text/offline.conf-error.no-bridge");
             return;
         }
 
@@ -576,7 +579,7 @@ public class RoborockVacuumHandler extends BaseThingHandler {
 
         if (homeData == null) {
             logger.debug("pollData() received null homeData for {}. API fetch failed or token expired.", config.duid);
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, "API fetch failed");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "API fetch failed");
 
             if (isBridgeSessionValid()) {
                 scheduleNextPoll(config.getRefreshIntervalSeconds());
@@ -588,17 +591,22 @@ public class RoborockVacuumHandler extends BaseThingHandler {
             return;
         }
 
+        // whether the cloud lists this vacuum as online, or null if it does not list it
+        @Nullable
+        Boolean listedOnline = null;
         if (homeData.result != null) {
             homeRooms = homeData.result.rooms != null ? homeData.result.rooms : new Rooms[0];
 
             Devices[] devices = homeData.result.devices;
             if (devices != null) {
                 updateDevice(devices);
+                listedOnline = listedOnline(devices, listedOnline);
             }
 
             Devices[] receivedDevices = homeData.result.receivedDevices;
             if (receivedDevices != null) {
                 updateDevice(receivedDevices);
+                listedOnline = listedOnline(receivedDevices, listedOnline);
             }
         }
 
@@ -619,16 +627,12 @@ public class RoborockVacuumHandler extends BaseThingHandler {
                     && parsedRoutines.get("result").getAsJsonArray().get(0).isJsonObject()) {
 
                 JsonArray routinesArray = parsedRoutines.get("result").getAsJsonArray();
-                Map<String, Object> routines = new HashMap<>();
                 for (int i = 0; i < routinesArray.size(); ++i) {
                     JsonObject routinesJsonObject = routinesArray.get(i).getAsJsonObject();
-                    routines.put(routinesJsonObject.get("id").getAsString(),
-                            routinesJsonObject.get("name").getAsString());
                     options.add(new StateOption(routinesJsonObject.get("id").getAsString(),
                             routinesJsonObject.get("name").getAsString()));
                 }
-                updateState(CHANNEL_ROUTINES, new StringType(gson.toJson(routines)));
-                stateDescriptionProvider.setStateOptions(new ChannelUID(getThing().getUID(), CHANNEL_ROUTINE), options);
+                stateDescriptionProvider.setStateOptions(routineChannelUID(), options);
             } else {
                 logger.debug("Routines not supported for device {}", config.duid);
                 supportsRoutines = false;
@@ -643,7 +647,24 @@ public class RoborockVacuumHandler extends BaseThingHandler {
 
         lastSuccessfulPollTimestamp = System.currentTimeMillis();
         scheduleNextPoll(-1);
-        updateStatus(ThingStatus.ONLINE);
+        if (communicationMode != RoborockCommunicationMode.CLOUD || Boolean.TRUE.equals(listedOnline)) {
+            // in direct mode, the vacuum may be reachable locally whatever the cloud reports
+            updateStatus(ThingStatus.ONLINE);
+        } else if (listedOnline == null) {
+            // the response may be incomplete, so keep the status rather than guessing
+            logger.debug("{}: the cloud does not list the vacuum, keeping its status", config.duid);
+        }
+        // otherwise updateDevice() has set the vacuum offline, until the cloud reports it online again
+    }
+
+    /**
+     * @param previous the result for the device lists checked before
+     * @return whether the cloud lists this vacuum as online in the given devices or before, or null if it is not
+     *         listed in any of them
+     */
+    private @Nullable Boolean listedOnline(Devices[] devices, @Nullable Boolean previous) {
+        return Arrays.stream(devices).filter(device -> config.duid.equals(device.duid)).findFirst()
+                .map(device -> device.online || Boolean.TRUE.equals(previous)).orElse(previous);
     }
 
     private void pollStatusOnly() {
@@ -875,39 +896,58 @@ public class RoborockVacuumHandler extends BaseThingHandler {
     }
 
     private void handleGetRoomMapping(String response) {
-        for (RobotCapabilities cmd : FEATURES_CHANNELS) {
-            if (COMMAND_GET_ROOM_MAPPING.equals(cmd.getCommand())) {
-                JsonArray rooms = JsonParser.parseString(response).getAsJsonObject().get("result").getAsJsonArray();
-                if (rooms.size() > 0) {
-                    JsonArray mappedRoom = new JsonArray();
-                    Map<Integer, String> resolvedSegmentNames = new HashMap<>();
-                    for (JsonElement roomE : rooms) {
-                        JsonArray room = roomE.getAsJsonArray();
-                        String name = ROOM_NAME_NOT_FOUND;
-                        for (int i = 0; i < homeRooms.length; i++) {
-                            if (room.get(1).getAsString().equals(Integer.toString(homeRooms[i].id))) {
-                                name = homeRooms[i].name;
-                                break;
-                            }
-                        }
-                        if (!ROOM_NAME_NOT_FOUND.equals(name)) {
-                            putResolvedSegmentName(resolvedSegmentNames, room, name);
-                        }
-                        room.set(1, new JsonPrimitive(name));
-                        if (room.size() == 3) {
-                            room.remove(2);
-                        }
-                        mappedRoom.add(room);
-                    }
-                    installSegmentRoomNames(resolvedSegmentNames);
-                    updateState(cmd.getChannel(), new StringType(mappedRoom.toString()));
-                } else {
-                    clearSegmentRoomNames();
-                    updateState(cmd.getChannel(), new StringType(response));
-                }
-                break;
-            }
+        JsonArray rooms = JsonParser.parseString(response).getAsJsonObject().get("result").getAsJsonArray();
+        Map<Integer, String> resolvedSegmentNames = new HashMap<>();
+        List<StateOption> options = buildSegmentOptions(rooms, homeRooms, resolvedSegmentNames);
+        if (options.isEmpty()) {
+            clearSegmentRoomNames();
+        } else {
+            installSegmentRoomNames(resolvedSegmentNames);
         }
+        stateDescriptionProvider.setStateOptions(segmentChannelUID(), options);
+    }
+
+    /**
+     * Builds the room selection options of {@code actions#segment} from a {@code get_room_mapping} result,
+     * whose entries are {@code [segmentId, homeRoomId, ...]}. Segments whose home room is unknown stay
+     * selectable under a generic label but are not added to {@code resolvedSegmentNames}, so that
+     * {@code status#current-room} reports UNDEF rather than a placeholder name for them.
+     */
+    static List<StateOption> buildSegmentOptions(JsonArray rooms, Rooms[] homeRooms,
+            Map<Integer, String> resolvedSegmentNames) {
+        List<StateOption> options = new ArrayList<>();
+        for (JsonElement entry : rooms) {
+            int segmentId;
+            String homeRoomId;
+            try {
+                JsonArray room = entry.getAsJsonArray();
+                segmentId = room.get(0).getAsInt();
+                homeRoomId = room.get(1).getAsString();
+            } catch (IllegalStateException | IndexOutOfBoundsException | UnsupportedOperationException
+                    | NumberFormatException e) {
+                continue;
+            }
+            String name = null;
+            for (Rooms homeRoom : homeRooms) {
+                if (homeRoomId.equals(Integer.toString(homeRoom.id)) && !homeRoom.name.isBlank()) {
+                    name = homeRoom.name;
+                    break;
+                }
+            }
+            if (name != null) {
+                resolvedSegmentNames.put(segmentId, name);
+            }
+            options.add(new StateOption(Integer.toString(segmentId), name != null ? name : "Room " + segmentId));
+        }
+        return options;
+    }
+
+    private ChannelUID segmentChannelUID() {
+        return new ChannelUID(getThing().getUID(), RobotCapabilities.SEGMENT_CLEAN.getChannel());
+    }
+
+    private ChannelUID routineChannelUID() {
+        return new ChannelUID(getThing().getUID(), CHANNEL_ROUTINE);
     }
 
     void installSegmentRoomNames(Map<Integer, String> resolvedSegmentNames) {
@@ -917,14 +957,6 @@ public class RoborockVacuumHandler extends BaseThingHandler {
             if (mapData != null) {
                 updateCurrentRoomState(mapData);
             }
-        }
-    }
-
-    private void putResolvedSegmentName(Map<Integer, String> target, JsonArray room, String name) {
-        try {
-            target.put(room.get(0).getAsInt(), name);
-        } catch (ClassCastException | IllegalStateException | NumberFormatException e) {
-            logger.debug("Could not parse room-mapping segment id from entry '{}': {}", room, e.getMessage());
         }
     }
 
@@ -1542,7 +1574,7 @@ public class RoborockVacuumHandler extends BaseThingHandler {
             }
             return requestId;
         } catch (IllegalStateException e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE, e.getMessage());
+            updateStatus(ThingStatusDetail.BRIDGE_OFFLINE, e.getMessage());
             return 0;
         }
     }
@@ -2274,22 +2306,20 @@ public class RoborockVacuumHandler extends BaseThingHandler {
     }
 
     private void disableRoutinesState(String reason) {
-        updateChannelStateIfExists(CHANNEL_ROUTINES, UnDefType.UNDEF);
-        if (!cloudMetadataRefreshDisabledLogged) {
-            logger.info(
-                    "Cloud metadata refresh disabled for {}: {}. Channels '{}' and '{}' are set to UNDEF when available.",
-                    config.duid, reason, CHANNEL_ROUTINES, RobotCapabilities.ROOM_MAPPING.getChannel());
-            cloudMetadataRefreshDisabledLogged = true;
-        }
+        stateDescriptionProvider.setStateOptions(routineChannelUID(), List.of());
+        logCloudMetadataRefreshDisabled(reason);
     }
 
     private void disableRoomMappingState(String reason) {
-        updateChannelStateIfExists(RobotCapabilities.ROOM_MAPPING.getChannel(), UnDefType.UNDEF);
+        stateDescriptionProvider.setStateOptions(segmentChannelUID(), List.of());
         clearSegmentRoomNames();
+        logCloudMetadataRefreshDisabled(reason);
+    }
+
+    private void logCloudMetadataRefreshDisabled(String reason) {
         if (!cloudMetadataRefreshDisabledLogged) {
-            logger.info(
-                    "Cloud metadata refresh disabled for {}: {}. Channels '{}' and '{}' are set to UNDEF when available.",
-                    config.duid, reason, CHANNEL_ROUTINES, RobotCapabilities.ROOM_MAPPING.getChannel());
+            logger.info("Cloud metadata refresh disabled for {}: {}. Options of channels '{}' and '{}' are cleared.",
+                    config.duid, reason, CHANNEL_ROUTINE, RobotCapabilities.SEGMENT_CLEAN.getChannel());
             cloudMetadataRefreshDisabledLogged = true;
         }
     }

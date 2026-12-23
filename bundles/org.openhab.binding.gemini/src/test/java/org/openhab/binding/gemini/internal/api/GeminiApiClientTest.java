@@ -19,10 +19,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -30,21 +30,21 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
+import org.eclipse.jetty.client.ContentResponse;
 import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.api.ContentProvider;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.http.HttpHeader;
+import org.eclipse.jetty.client.Request;
 import org.eclipse.jetty.http.HttpMethod;
 import org.eclipse.jetty.http.HttpStatus;
+import org.eclipse.jetty.io.Content;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.openhab.binding.gemini.internal.api.dto.request.GeminiThinkingLevel;
 import org.openhab.core.voice.text.conversation.Conversation;
 import org.openhab.core.voice.text.conversation.ConversationRole;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Tests for the request reconstruction of {@link GeminiApiClient}, i.e. how a stored conversation
@@ -64,6 +64,10 @@ public class GeminiApiClientTest {
     private static final String PROMPT = "Which lamps in the living room are on?";
     private static final String RESPONSE_JSON = """
             {"candidates":[{"content":{"role":"model","parts":[{"text":"Lamp1 is on."}]}}]}""";
+    private static final String THINKING_LEVEL_NOT_SUPPORTED_ERROR_JSON = """
+            {"error":{"code":400,"message":"Thinking level is not supported for this model.","status":"INVALID_ARGUMENT"}}""";
+    private static final String INVALID_THINKING_LEVEL_ERROR_JSON = """
+            {"error": {"code": 400,"message": "Thinking level MINIMAL is not supported for this model. Please retry with other thinking level.","status": "INVALID_ARGUMENT"}}""";
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -85,9 +89,8 @@ public class GeminiApiClientTest {
         when(httpClient.newRequest(anyString())).thenReturn(request);
         when(request.method(any(HttpMethod.class))).thenReturn(request);
         when(request.timeout(anyLong(), any(TimeUnit.class))).thenReturn(request);
-        when(request.header(any(HttpHeader.class), anyString())).thenReturn(request);
-        when(request.header(anyString(), anyString())).thenReturn(request);
-        when(request.content(any(ContentProvider.class))).thenReturn(request);
+        when(request.headers(any())).thenReturn(request);
+        when(request.body(any(Request.Content.class))).thenReturn(request);
         when(request.send()).thenReturn(response);
         when(response.getStatus()).thenReturn(HttpStatus.OK_200);
         when(response.getContentAsString()).thenReturn(RESPONSE_JSON);
@@ -110,7 +113,7 @@ public class GeminiApiClientTest {
                 new Conversation.Message(4, ConversationRole.TOOL_CALL, call2.toJson()),
                 new Conversation.Message(5, ConversationRole.TOOL_RETURN, "Lamp2 is OFF"));
 
-        apiClient.sendPrompt(MODEL, history, List.of(), null, null, null, null, null);
+        apiClient.sendPrompt(MODEL, history, List.of(), null, null, null, null, null, null);
 
         JsonNode contents = captureRequestBody().get("contents");
         // one user turn, one model turn with both calls, one user turn with both responses - a split
@@ -118,47 +121,47 @@ public class GeminiApiClientTest {
         assertEquals(3, contents.size());
 
         JsonNode userTurn = contents.get(0);
-        assertEquals("user", userTurn.get("role").asText());
-        assertEquals(PROMPT, userTurn.get("parts").get(0).get("text").asText());
+        assertEquals("user", userTurn.get("role").asString());
+        assertEquals(PROMPT, userTurn.get("parts").get(0).get("text").asString());
 
         JsonNode callTurn = contents.get(1);
-        assertEquals("model", callTurn.get("role").asText());
+        assertEquals("model", callTurn.get("role").asString());
         JsonNode callParts = callTurn.get("parts");
         assertEquals(2, callParts.size());
 
         JsonNode firstCallPart = callParts.get(0);
         assertFalse(firstCallPart.has("text"));
-        assertEquals("signature-abc", firstCallPart.get("thoughtSignature").asText());
+        assertEquals("signature-abc", firstCallPart.get("thoughtSignature").asString());
         JsonNode firstCall = firstCallPart.get("functionCall");
-        assertEquals("item-get-state", firstCall.get("name").asText());
-        assertEquals("Lamp1", firstCall.get("args").get("item").asText());
-        assertEquals("call-1", firstCall.get("id").asText());
+        assertEquals("item-get-state", firstCall.get("name").asString());
+        assertEquals("Lamp1", firstCall.get("args").get("item").asString());
+        assertEquals("call-1", firstCall.get("id").asString());
 
         JsonNode secondCallPart = callParts.get(1);
         assertFalse(secondCallPart.has("text"));
         // Gemini only signs the first part of a batch, so the second one must not carry a signature
         assertFalse(secondCallPart.has("thoughtSignature"));
         JsonNode secondCall = secondCallPart.get("functionCall");
-        assertEquals("item-get-state", secondCall.get("name").asText());
-        assertEquals("Lamp2", secondCall.get("args").get("item").asText());
-        assertEquals("call-2", secondCall.get("id").asText());
+        assertEquals("item-get-state", secondCall.get("name").asString());
+        assertEquals("Lamp2", secondCall.get("args").get("item").asString());
+        assertEquals("call-2", secondCall.get("id").asString());
 
         JsonNode returnTurn = contents.get(2);
-        assertEquals("user", returnTurn.get("role").asText());
+        assertEquals("user", returnTurn.get("role").asString());
         JsonNode returnParts = returnTurn.get("parts");
         assertEquals(2, returnParts.size());
 
         // the results are paired with the calls by position, and the call id is echoed so that
         // equally named parallel calls can be told apart
         JsonNode firstResponse = returnParts.get(0).get("functionResponse");
-        assertEquals("item-get-state", firstResponse.get("name").asText());
-        assertEquals("call-1", firstResponse.get("id").asText());
-        assertEquals("Lamp1 is ON", firstResponse.get("response").get("result").asText());
+        assertEquals("item-get-state", firstResponse.get("name").asString());
+        assertEquals("call-1", firstResponse.get("id").asString());
+        assertEquals("Lamp1 is ON", firstResponse.get("response").get("result").asString());
 
         JsonNode secondResponse = returnParts.get(1).get("functionResponse");
-        assertEquals("item-get-state", secondResponse.get("name").asText());
-        assertEquals("call-2", secondResponse.get("id").asText());
-        assertEquals("Lamp2 is OFF", secondResponse.get("response").get("result").asText());
+        assertEquals("item-get-state", secondResponse.get("name").asString());
+        assertEquals("call-2", secondResponse.get("id").asString());
+        assertEquals("Lamp2 is OFF", secondResponse.get("response").get("result").asString());
     }
 
     @Test
@@ -169,27 +172,27 @@ public class GeminiApiClientTest {
                 new Conversation.Message(2, ConversationRole.TOOL_CALL, call.toJson()),
                 new Conversation.Message(3, ConversationRole.TOOL_RETURN, "Lamp1 is ON"));
 
-        apiClient.sendPrompt(MODEL, history, List.of(), null, null, null, null, null);
+        apiClient.sendPrompt(MODEL, history, List.of(), null, null, null, null, null, null);
 
         JsonNode contents = captureRequestBody().get("contents");
         assertEquals(3, contents.size());
 
         JsonNode callParts = contents.get(1).get("parts");
-        assertEquals("model", contents.get(1).get("role").asText());
+        assertEquals("model", contents.get(1).get("role").asString());
         assertEquals(1, callParts.size());
         assertFalse(callParts.get(0).has("thoughtSignature"));
         JsonNode functionCall = callParts.get(0).get("functionCall");
-        assertEquals("item-get-state", functionCall.get("name").asText());
-        assertEquals("Lamp1", functionCall.get("args").get("item").asText());
+        assertEquals("item-get-state", functionCall.get("name").asString());
+        assertEquals("Lamp1", functionCall.get("args").get("item").asString());
         // no id was stored, so none must be sent
         assertFalse(functionCall.has("id"));
 
         JsonNode returnParts = contents.get(2).get("parts");
-        assertEquals("user", contents.get(2).get("role").asText());
+        assertEquals("user", contents.get(2).get("role").asString());
         assertEquals(1, returnParts.size());
         JsonNode functionResponse = returnParts.get(0).get("functionResponse");
-        assertEquals("item-get-state", functionResponse.get("name").asText());
-        assertEquals("Lamp1 is ON", functionResponse.get("response").get("result").asText());
+        assertEquals("item-get-state", functionResponse.get("name").asString());
+        assertEquals("Lamp1 is ON", functionResponse.get("response").get("result").asString());
         assertFalse(functionResponse.has("id"));
     }
 
@@ -207,38 +210,85 @@ public class GeminiApiClientTest {
                 new Conversation.Message(4, ConversationRole.TOOL_CALL, call2.toJson()),
                 new Conversation.Message(5, ConversationRole.TOOL_RETURN, "Lamp2 is OFF"));
 
-        apiClient.sendPrompt(MODEL, history, List.of(), null, null, null, null, null);
+        apiClient.sendPrompt(MODEL, history, List.of(), null, null, null, null, null, null);
 
         JsonNode contents = captureRequestBody().get("contents");
         assertEquals(5, contents.size());
 
-        assertEquals("model", contents.get(1).get("role").asText());
+        assertEquals("model", contents.get(1).get("role").asString());
         assertEquals(1, contents.get(1).get("parts").size());
-        assertEquals("signature-abc", contents.get(1).get("parts").get(0).get("thoughtSignature").asText());
-        assertEquals("user", contents.get(2).get("role").asText());
+        assertEquals("signature-abc", contents.get(1).get("parts").get(0).get("thoughtSignature").asString());
+        assertEquals("user", contents.get(2).get("role").asString());
         assertEquals(1, contents.get(2).get("parts").size());
         assertEquals("Lamp1 is ON",
-                contents.get(2).get("parts").get(0).get("functionResponse").get("response").get("result").asText());
+                contents.get(2).get("parts").get(0).get("functionResponse").get("response").get("result").asString());
 
-        assertEquals("model", contents.get(3).get("role").asText());
+        assertEquals("model", contents.get(3).get("role").asString());
         assertEquals(1, contents.get(3).get("parts").size());
-        assertEquals("signature-def", contents.get(3).get("parts").get(0).get("thoughtSignature").asText());
-        assertEquals("call-2", contents.get(3).get("parts").get(0).get("functionCall").get("id").asText());
-        assertEquals("user", contents.get(4).get("role").asText());
+        assertEquals("signature-def", contents.get(3).get("parts").get(0).get("thoughtSignature").asString());
+        assertEquals("call-2", contents.get(3).get("parts").get(0).get("functionCall").get("id").asString());
+        assertEquals("user", contents.get(4).get("role").asString());
         assertEquals(1, contents.get(4).get("parts").size());
         assertEquals("Lamp2 is OFF",
-                contents.get(4).get("parts").get(0).get("functionResponse").get("response").get("result").asText());
+                contents.get(4).get("parts").get(0).get("functionResponse").get("response").get("result").asString());
+    }
+
+    @Test
+    public void thinkingLevelNotSupportedRetriesWithoutThinkingConfigAndCaches() throws Exception {
+        ContentResponse errorResponse = typedMock(ContentResponse.class);
+        when(errorResponse.getStatus()).thenReturn(HttpStatus.BAD_REQUEST_400);
+        when(errorResponse.getContentAsString()).thenReturn(THINKING_LEVEL_NOT_SUPPORTED_ERROR_JSON);
+
+        ContentResponse successResponse = typedMock(ContentResponse.class);
+        when(successResponse.getStatus()).thenReturn(HttpStatus.OK_200);
+        when(successResponse.getContentAsString()).thenReturn(RESPONSE_JSON);
+
+        // Request with thinking level but model doesn't support it => error response
+        // expected to retry without thinking level => success response
+        when(request.send()).thenReturn(errorResponse).thenReturn(successResponse);
+        apiClient.sendPrompt(MODEL, PROMPT, null, null, null, null, GeminiThinkingLevel.LOW, null);
+
+        // Request with thinking level => API client removes thinking level => success response
+        when(request.send()).thenReturn(successResponse);
+        apiClient.sendPrompt(MODEL, PROMPT, null, null, null, null, GeminiThinkingLevel.LOW, null);
+
+        // Request for different model => success response
+        when(request.send()).thenReturn(successResponse);
+        apiClient.sendPrompt(MODEL + "-v2", PROMPT, null, null, null, null, GeminiThinkingLevel.MEDIUM, null);
+
+        ArgumentCaptor<Request.Content> captor = ArgumentCaptor.captor();
+        verify(request, times(4)).body(captor.capture());
+
+        List<Request.Content> providers = captor.getAllValues();
+        assertEquals(4, providers.size());
+
+        // First request payload should have thinkingConfig
+        JsonNode firstRoot = parseContentProvider(providers.get(0));
+        assertTrue(firstRoot.get("generationConfig").has("thinkingConfig"));
+
+        // Second (retry) request payload should NOT have thinkingConfig
+        JsonNode secondRoot = parseContentProvider(providers.get(1));
+        assertFalse(secondRoot.get("generationConfig").has("thinkingConfig"));
+
+        // Third request payload (subsequent call for cached model) should NOT have thinkingConfig
+        JsonNode thirdRoot = parseContentProvider(providers.get(2));
+        assertFalse(thirdRoot.get("generationConfig").has("thinkingConfig"));
+
+        // Fourth request payload for same model, but different thinking level should have thinkingConfig
+        JsonNode fourthRoot = parseContentProvider(providers.get(3));
+        assertTrue(fourthRoot.get("generationConfig").has("thinkingConfig"));
+    }
+
+    private JsonNode parseContentProvider(Request.Content provider) throws Exception {
+        return objectMapper.readTree(Content.Source.asString(Objects.requireNonNull(provider), StandardCharsets.UTF_8));
     }
 
     private JsonNode captureRequestBody() throws Exception {
-        ArgumentCaptor<ContentProvider> captor = ArgumentCaptor.forClass(ContentProvider.class);
-        verify(request).content(captor.capture());
+        ArgumentCaptor<Request.Content> captor = ArgumentCaptor.forClass(Request.Content.class);
+        verify(request).body(captor.capture());
 
-        StringBuilder body = new StringBuilder();
-        for (ByteBuffer buffer : Objects.requireNonNull(captor.getValue())) {
-            body.append(StandardCharsets.UTF_8.decode(buffer));
-        }
-        JsonNode root = objectMapper.readTree(body.toString());
+        String body = Content.Source.asString(Objects.requireNonNull(captor.getValue()), StandardCharsets.UTF_8);
+        JsonNode root = objectMapper.readTree(body);
         assertTrue(root.has("contents"), "request payload has no contents");
         return root;
     }

@@ -18,7 +18,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Paths;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -67,6 +70,7 @@ import org.openhab.core.thing.binding.ThingHandler;
 import org.openhab.core.thing.binding.ThingHandlerService;
 import org.openhab.core.types.Command;
 import org.openhab.core.types.RefreshType;
+import org.openhab.core.types.UnDefType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -81,6 +85,7 @@ import com.google.gson.JsonParser;
  * @author Wim Vissers - Initial contribution
  * @author Peter Mietlowski - oAuth upgrade and additional maintenance
  * @author Ben Rosenblum - Updated for OH4 / New Maintainer
+ * @author Leo Siepel - Publish secure recording links
  */
 
 @NonNullByDefault
@@ -139,19 +144,21 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
     /*
      * The path of where to save video files
      */
-    private String videoStoragePath = "";
+    private volatile @Nullable String videoStoragePath;
 
     private final NetworkAddressService networkAddressService;
 
     private final int httpPort;
+    private final int httpsPort;
 
     private AccountConfiguration config = new AccountConfiguration();
     private long ownerId = 0;
 
     public AccountHandler(Bridge bridge, NetworkAddressService networkAddressService, RingVideoServlet ringVideoServlet,
-            int httpPort, HttpClient httpClient) {
+            int httpPort, int httpsPort, HttpClient httpClient) {
         super(bridge);
         this.httpPort = httpPort;
+        this.httpsPort = httpsPort;
         this.networkAddressService = networkAddressService;
         this.registry = new RingDeviceRegistry();
         this.restClient = new RestClient(httpClient);
@@ -175,18 +182,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
         }
 
         switch (channelUID.getId()) {
-            case CHANNEL_EVENT_URL -> {
-                String videoFile = restClient.downloadEventVideo(lastEvents.get(eventIndex), tokens, videoStoragePath,
-                        videoRetentionCount);
-                String localIP = networkAddressService.getPrimaryIpv4HostAddress();
-
-                if (videoFile.endsWith(".mp4")) {
-                    updateState(channelUID,
-                            new StringType("http://" + localIP + ":" + httpPort + "/ring/video/" + videoFile));
-                } else {
-                    updateState(channelUID, new StringType(videoFile));
-                }
-            }
+            case CHANNEL_EVENT_URL -> updateVideo(channelUID, lastEvents.get(eventIndex));
             case CHANNEL_EVENT_CREATED_AT -> updateState(channelUID, lastEvents.get(eventIndex).getCreatedAt());
             case CHANNEL_EVENT_KIND -> updateState(channelUID, new StringType(lastEvents.get(eventIndex).kind));
             case CHANNEL_EVENT_DOORBOT_ID ->
@@ -349,6 +345,9 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
     }
 
     public void doLogin(String username, String password, String twofactorCode) {
+        if (videoStoragePath == null) {
+            return;
+        }
         logger.debug("doLogin U:{} P:{} 2:{}", RingUtils.sanitizeData(username), RingUtils.sanitizeData(password),
                 RingUtils.sanitizeData(twofactorCode));
         String hardwareId = getHardwareId();
@@ -361,24 +360,21 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
             logger.debug("AuthenticationException when initializing Ring Account handler{}", ex.getMessage());
             String message = ex.getMessage();
             if ((message != null) && message.startsWith("Two factor")) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, ex.getMessage());
+                updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, ex.getMessage());
             } else {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, ex.getMessage());
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, ex.getMessage());
             }
         } catch (JsonParseException e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.invalid-response");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.invalid-response");
         }
         logger.debug("doLogin RT: {}", getRefreshTokenFromFile());
         try {
             refreshRegistry(true);
             updateStatus(ThingStatus.ONLINE);
         } catch (AuthenticationException ae) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.auth-exception");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.auth-exception");
         } catch (JsonParseException pe1) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "JsonParseException response from ring.com");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "JsonParseException response from ring.com");
         }
     }
 
@@ -400,23 +396,24 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
         logger.debug("Initializing Ring Account handler");
 
         config = getConfigAs(AccountConfiguration.class);
+        videoStoragePath = null;
+        try {
+            videoStoragePath = servlet.addVideoStoragePath(thing.getUID(), config.videoStoragePath).toString();
+        } catch (IOException | InvalidPathException e) {
+            logger.warn("Ring recording storage is unavailable: {}", e.getMessage());
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/offline.config-error.video-storage");
+            return;
+        }
+
         int refreshInterval = config.refreshInterval;
         String hardwareId = getHardwareId();
         String refreshToken = getRefreshTokenFromFile();
-
         String twofactorCode = config.twofactorCode;
         videoRetentionCount = config.videoRetentionCount;
-        videoStoragePath = !config.videoStoragePath.isEmpty() ? config.videoStoragePath
-                : OpenHAB.getConfigFolder() + "/html/ring/video";
-        servlet.addVideoStoragePath(thing.getUID(), videoStoragePath);
-
-        logger.debug("AccountHandler - initialize - VSP: {} OH: {}", config.videoStoragePath,
-                OpenHAB.getConfigFolder());
 
         if ((!refreshToken.isEmpty()) || !(config.username.isEmpty() && config.password.isEmpty())) {
 
-            updateStatus(ThingStatus.UNKNOWN, ThingStatusDetail.CONFIGURATION_PENDING,
-                    "Authenticating in background...");
+            updateStatus(ThingStatus.UNKNOWN);
 
             // Push all the heavy network calls to a background thread to prevent openHAB from blocking!
             scheduler.execute(() -> {
@@ -427,8 +424,6 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
                     tokens = restClient.getTokens(config.username, config.password, refreshToken, twofactorCode,
                             hardwareId);
                     saveRefreshTokenToFile(tokens.refreshToken());
-                    updateStatus(ThingStatus.UNKNOWN, ThingStatusDetail.CONFIGURATION_PENDING,
-                            "Retrieving device list");
                     config.twofactorCode = "";
                     updatedConfiguration.put("twofactorCode", config.twofactorCode);
                     updateConfiguration(updatedConfiguration);
@@ -458,19 +453,18 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
                     logger.debug("AuthenticationException when initializing Ring Account handler {}", ex.getMessage());
                     String message = ex.getMessage();
                     if ((message != null) && message.startsWith("Two factor")) {
-                        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, ex.getMessage());
+                        updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, ex.getMessage());
                     } else {
-                        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, ex.getMessage());
+                        updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, ex.getMessage());
                     }
                 } catch (JsonParseException e) {
                     logger.debug("Invalid response from api.ring.com when initializing Ring Account handler {}",
                             e.getMessage());
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                            "Invalid response from api.ring.com");
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "Invalid response from api.ring.com");
                 }
             });
         } else {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_PENDING,
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                     "Please login via CLI or by updating the Thing properties");
         }
     }
@@ -739,27 +733,38 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
                     logger.warn(
                             "Communication or authentication failure during minuteTick recovery. Preserving token. Reason: {}",
                             ex.getMessage());
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                            "API Error - Will retry on next tick.");
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "API Error - Will retry on next tick.");
                 } catch (JsonParseException e1) {
                     logger.debug("RestClient reported JsonParseException trying to get tokens: {}", e1.getMessage());
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                            "@text/offline.comm-error.api-error");
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.api-error");
                 }
             }
         }
     }
 
     protected void getVideo(RingEventTO event) {
-        String videoFile = restClient.downloadEventVideo(event, tokens, videoStoragePath, videoRetentionCount);
-        String localIP = networkAddressService.getPrimaryIpv4HostAddress();
+        updateVideo(new ChannelUID(getThing().getUID(), CHANNEL_EVENT_URL), event);
+    }
 
-        if (videoFile.endsWith(".mp4")) {
-            updateState(CHANNEL_EVENT_URL,
-                    new StringType("http://" + localIP + ":" + httpPort + "/ring/video/" + videoFile));
-        } else {
-            updateState(CHANNEL_EVENT_URL, new StringType(videoFile));
+    private void updateVideo(ChannelUID channelUID, RingEventTO event) {
+        String storagePath = videoStoragePath;
+        if (storagePath == null) {
+            updateState(channelUID, UnDefType.UNDEF);
+            return;
         }
+        String videoFile = restClient.downloadEventVideo(event, tokens, storagePath, videoRetentionCount);
+        updateState(channelUID, new StringType(videoFile.endsWith(".mp4") ? getLocalVideoUrl(videoFile) : videoFile));
+    }
+
+    String getLocalVideoUrl(String filename) {
+        String path = SERVLET_VIDEO_PATH + "/" + URLEncoder.encode(filename, StandardCharsets.UTF_8);
+        String localIp = networkAddressService.getPrimaryIpv4HostAddress();
+        boolean useHttps = config.useHttpsForVideoUrls || httpPort <= 0;
+        int port = useHttps ? httpsPort : httpPort;
+        if (port <= 0 || localIp == null || localIp.isBlank()) {
+            return path;
+        }
+        return (useHttps ? "https://" : "http://") + localIp + ":" + port + path;
     }
 
     protected void eventTick() {
@@ -812,8 +817,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
                 logger.debug("AccountHandler - eventTick - lastEvents null");
             }
         } catch (AuthenticationException ex) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "AuthenticationException response from ring.com");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "AuthenticationException response from ring.com");
             logger.debug(
                     "RestClient reported AuthenticationException from api.ring.com when retrying refreshRegistry for the second time: {}",
                     ex.getMessage());
@@ -832,8 +836,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
             updateStatus(ThingStatus.ONLINE);
         } catch (AuthenticationException e) {
             logger.warn("Failed to refresh Ring token. Network error or token revoked: {}", e.getMessage());
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.token-api-error");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.token-api-error");
         }
     }
 
@@ -880,6 +883,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
     @Override
     public void dispose() {
         logger.debug("Disposing AccountHandler and shutting down connections...");
+        videoStoragePath = null;
         servlet.removeVideoStoragePath(thing.getUID());
 
         FcmClient clientToClose = fcmClient;
@@ -910,8 +914,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
         try {
             return restClient.getSnapshotTimestamp(id, tokens);
         } catch (AuthenticationException ae) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.invalid-response");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.invalid-response");
             return -1;
         }
     }
@@ -921,8 +924,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
         try {
             return restClient.getSnapshot(id, tokens);
         } catch (AuthenticationException ae) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.auth-exception");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.auth-exception");
         }
         return new byte[0];
     }
@@ -943,8 +945,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
             logger.debug("sending url {} to Ring API", url);
             restClient.sendCommand(url, tokens);
         } catch (AuthenticationException ae) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.invalid-response");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.invalid-response");
         }
     }
 
@@ -954,8 +955,7 @@ public class AccountHandler extends BaseBridgeHandler implements RingAccount {
             logger.trace("sending url {} with payload {} to Ring API", url, payload);
             restClient.sendCommand(url, httpMethod, payload, tokens);
         } catch (AuthenticationException ae) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/offline.comm-error.invalid-response");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.comm-error.invalid-response");
         }
     }
 

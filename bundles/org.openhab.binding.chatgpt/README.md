@@ -36,16 +36,17 @@ Here is an overview of some OpenAI API-compatible services:
 
 The `account` Thing takes the following configuration parameters:
 
-| Name           | Type    | Description                                                                                                                                                                                                                                                                                                                            | Default                     | Required | Advanced |
-|----------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|----------|----------|
-| apiKey         | text    | The API key to be used for the requests (required for cloud providers, optional for local AI services)                                                                                                                                                                                                                                 | N/A                         | no       | no       |
-| baseUrl        | text    | The base URL of the OpenAI API-compatible AI service                                                                                                                                                                                                                                                                                   | <https://api.openai.com/v1> | no       | yes      |
-| model          | text    | The model to be used for the HLI service                                                                                                                                                                                                                                                                                               | gpt-4o-mini                 | no       | no       |
-| temperature    | decimal | A value between 0 and 2. Higher values like 0.8 will make the output more random, while lower values like 0.2 will make it more focused and deterministic.                                                                                                                                                                             | 1.0                         | no       | yes      |
-| topP           | decimal | A value between 0 and 1. An alternative to sampling with temperature, called nucleus sampling, where the model considers the results of the tokens with top_p probability mass. So 0.1 means only the tokens comprising the top 10% probability mass are considered. We generally recommend altering this or temperature but not both. | 1.0                         | no       | yes      |
-| maxTokens      | integer | The maximum number of tokens to generate in the completion.                                                                                                                                                                                                                                                                            | 1000                        | no       | yes      |
-| maxModelTurns  | integer | The maximum number of interaction turns with the model allowed in a single human language interpretation request to prevent infinite loops and excess resource usage.                                                                                                                                                                  | 10                          | no       | yes      |
-| requestTimeout | integer | Timeout in seconds for chat API requests. Used as default for all channels.                                                                                                                                                                                                                                                            | 10                          | no       | yes      |
+| Name            | Type    | Description                                                                                                                                                                                                                                                                                                                            | Default                     | Required | Advanced |
+|-----------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|----------|----------|
+| apiKey          | text    | The API key to be used for the requests (required for cloud providers, optional for local AI services)                                                                                                                                                                                                                                 | N/A                         | no       | no       |
+| baseUrl         | text    | The base URL of the OpenAI API-compatible AI service                                                                                                                                                                                                                                                                                   | <https://api.openai.com/v1> | no       | yes      |
+| model           | text    | The model to be used for the HLI service                                                                                                                                                                                                                                                                                               | gpt-4o-mini                 | no       | no       |
+| temperature     | decimal | A value between 0 and 2. Higher values like 0.8 will make the output more random, while lower values like 0.2 will make it more focused and deterministic.                                                                                                                                                                             | 1.0                         | no       | yes      |
+| topP            | decimal | A value between 0 and 1. An alternative to sampling with temperature, called nucleus sampling, where the model considers the results of the tokens with top_p probability mass. So 0.1 means only the tokens comprising the top 10% probability mass are considered. We generally recommend altering this or temperature but not both. | 1.0                         | no       | yes      |
+| maxTokens       | integer | The maximum number of tokens to generate in the completion.                                                                                                                                                                                                                                                                            | 1000                        | no       | yes      |
+| maxModelTurns   | integer | The maximum number of interaction turns with the model allowed in a single human language interpretation request to prevent infinite loops and excess resource usage.                                                                                                                                                                  | 10                          | no       | yes      |
+| reasoningEffort | text    | Controls effort on reasoning for reasoning models (`none`, `low`, `medium`, `high`, `xhigh`, `max`).                                                                                                                                                                                                                                   | none                        | no       | yes      |
+| requestTimeout  | integer | Timeout in seconds for chat API requests. Used as default for all channels.                                                                                                                                                                                                                                                            | 10                          | no       | yes      |
 
 The `baseUrl` parameter allows using any OpenAI API-compatible service, not just OpenAI.
 openHAB comes with a built-in list of base URLs for various services, however, please note that the `baseUrl` parameter can be set to a custom value allowing the use of any OpenAI API-compatible service.
@@ -61,16 +62,118 @@ It is possible to extend the thing with further channels of type `chat`, so that
 
 Each channel of type `chat` takes the following configuration parameters:
 
-| Name           | Type    | Description                                                                                                                                                                                                                                                                                                                            | Default                      | Required | Advanced |
-|----------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------|----------|----------|
-| model          | text    | The model to be used for the responses.                                                                                                                                                                                                                                                                                                | Inherited from Thing         | no       | no       |
-| systemMessage  | text    | The system message helps set the behavior of the assistant.                                                                                                                                                                                                                                                                            | You are a helpful assistant. | no       | no       |
-| temperature    | decimal | A value between 0 and 2. Higher values like 0.8 will make the output more random, while lower values like 0.2 will make it more focused and deterministic.                                                                                                                                                                             | Inherited from Thing         | no       | yes      |
-| topP           | decimal | A value between 0 and 1. An alternative to sampling with temperature, called nucleus sampling, where the model considers the results of the tokens with top_p probability mass. So 0.1 means only the tokens comprising the top 10% probability mass are considered. We generally recommend altering this or temperature but not both. | Inherited from Thing         | no       | yes      |
-| maxTokens      | integer | The maximum number of tokens to generate in the completion.                                                                                                                                                                                                                                                                            | Inherited from Thing         | no       | yes      |
-| requestTimeout | integer | Timeout in seconds for this channel.                                                                                                                                                                                                                                                                                                   | Inherited from Thing         | no       | yes      |
+| Name            | Type    | Description                                                                                                                                                                                                                                                                                                                            | Default                      | Required | Advanced |
+|-----------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------|----------|----------|
+| model           | text    | The model to be used for the responses.                                                                                                                                                                                                                                                                                                | Inherited from Thing         | no       | no       |
+| systemMessage   | text    | The system message helps set the behavior of the assistant.                                                                                                                                                                                                                                                                            | You are a helpful assistant. | no       | no       |
+| temperature     | decimal | A value between 0 and 2. Higher values like 0.8 will make the output more random, while lower values like 0.2 will make it more focused and deterministic.                                                                                                                                                                             | Inherited from Thing         | no       | yes      |
+| topP            | decimal | A value between 0 and 1. An alternative to sampling with temperature, called nucleus sampling, where the model considers the results of the tokens with top_p probability mass. So 0.1 means only the tokens comprising the top 10% probability mass are considered. We generally recommend altering this or temperature but not both. | Inherited from Thing         | no       | yes      |
+| maxTokens       | integer | The maximum number of tokens to generate in the completion.                                                                                                                                                                                                                                                                            | Inherited from Thing         | no       | yes      |
+| reasoningEffort | text    | Controls effort on reasoning for reasoning models (`none`, `low`, `medium`, `high`, `xhigh`, `max`).                                                                                                                                                                                                                                   | Inherited from Thing         | no       | yes      |
+| requestTimeout  | integer | Timeout in seconds for this channel.                                                                                                                                                                                                                                                                                                   | Inherited from Thing         | no       | yes      |
 
 Channel configuration inherits from the [Thing configuration](#thing-configuration), except for `systemMessage`, which defaults to _You are a helpful assistant_.
+
+## Thing Actions
+
+The binding provides actions to interact with the OpenAI API-compatible service directly from rules.
+The first parameter when retrieving actions must always be `chatgpt` and the second must be the full Thing UID of the ChatGPT account.
+
+You can retrieve the actions as follows:
+
+:::: tabs
+
+::: tab DSL
+
+```java
+val chatgptActions = getActions("chatgpt", "chatgpt:account:1")
+```
+
+:::
+
+::: tab JS
+
+```javascript
+var chatgptActions = actions.thingActions("chatgpt", "chatgpt:account:1");
+```
+
+:::
+
+::::
+
+### Available Actions
+
+The `account` Thing provides the following actions:
+
+| Action Signature                                                                                                                                                     | Return Type | Description                                                                                                                                                                                    |
+|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `sendMessage(String prompt)`                                                                                                                                         | `String`    | Sends a prompt to ChatGPT using the Thing's configured model and parameters, and returns the response text, or `null` if the request failed.                                                   |
+| `sendMessage(String prompt, String model)`                                                                                                                           | `String`    | Sends a prompt to ChatGPT using the specified model, falling back to default parameters, and returns the response text, or `null` if the request failed.                                       |
+| `sendMessage(String prompt, String model, String systemMessage, Double temperature, Double topP, Integer maxTokens, String reasoningEffort, Integer requestTimeout)` | `String`    | Sends a prompt with detailed generation settings (where null values fall back to [Thing configuration](#thing-configuration)), and returns the response text, or `null` if the request failed. |
+
+### Examples
+
+:::: tabs
+
+::: tab DSL
+
+```java
+val chatgptActions = getActions("chatgpt", "chatgpt:account:1")
+
+// 1. Simple sendMessage
+val response1 = chatgptActions.sendMessage("What is the capital of France?")
+logInfo("ChatGPT", "Response 1: " + response1)
+
+// 2. sendMessage with model override
+val response2 = chatgptActions.sendMessage("Write a poem about openHAB.", "gpt-4o-mini")
+logInfo("ChatGPT", "Response 2: " + response2)
+
+// 3. sendMessage with custom parameters (use null for default values)
+val response3 = chatgptActions.sendMessage(
+    "How does electricity work?",
+    "gpt-4o-mini",
+    "Explain it to a 5-year-old.", // system message
+    0.7,   // temperature
+    null,  // topP (default)
+    500,   // maxTokens
+    "low", // reasoningEffort
+    60     // requestTimeout
+)
+logInfo("ChatGPT", "Response 3: " + response3)
+```
+
+:::
+
+::: tab JS
+
+```javascript
+const chatgptActions = actions.thingActions("chatgpt", "chatgpt:account:1");
+
+// 1. Simple sendMessage
+const response1 = chatgptActions.sendMessage("What is the capital of France?");
+console.info("ChatGPT Response 1: " + response1);
+
+// 2. sendMessage with model override
+const response2 = chatgptActions.sendMessage("Write a poem about openHAB.", "gpt-4o-mini");
+console.info("ChatGPT Response 2: " + response2);
+
+// 3. sendMessage with custom parameters (use null for default values)
+const response3 = chatgptActions.sendMessage(
+    "How does electricity work?",
+    "gpt-4o-mini",
+    "Explain it to a 5-year-old.", // system message
+    0.7,   // temperature
+    null,  // topP (default)
+    500,   // maxTokens
+    "low", // reasoningEffort
+    60     // requestTimeout
+);
+console.info("ChatGPT Response 3: " + response3);
+```
+
+:::
+
+::::
 
 ## Human Language Interpreter
 

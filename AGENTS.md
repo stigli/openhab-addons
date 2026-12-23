@@ -180,6 +180,7 @@ Follow openHAB null-annotation conventions:
 #### Markdown
 
 - Markdown files must comply with `.github/markdownlint.yaml`.
+- Align Markdown table columns in the raw source using spaces so the pipe delimiters line up across the header, separator, and data rows. Preserve alignment markers and cell contents. When adding or editing a table, align the entire table and verify the result after linting; the current lint configuration does not enforce column alignment.
 - Markdown linting requires Node.js and npm; run `npx markdownlint-cli2 --config .github/markdownlint.yaml --fix <files>` for changed Markdown files, then address any remaining violations manually.
 - Do not disable lint rules unless necessary; keep suppressions as narrowly scoped as possible.
 
@@ -310,3 +311,5 @@ When creating a pull request, read and follow `.github/PULL_REQUEST_TEMPLATE.md`
 - Treat HTML-commented template text as instructions and write visible Markdown that addresses the applicable requirements; do not copy the comment delimiters or leave the PR description hidden inside an HTML comment.
 - Before creating or updating a pull request, verify that its title and description still match the current diff and scope, especially after follow-up changes.
 - Treat the template as the source of truth for the remaining pull-request requirements rather than duplicating them here.
+
+When working on a pull request, unless stated otherwise, assume the PR references the `openhab/openhab-addons` repository.

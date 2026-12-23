@@ -21,6 +21,7 @@ import java.util.Locale;
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.eclipse.jetty.client.HttpClient;
+import org.openhab.binding.chatgpt.internal.action.ChatGPTActions;
 import org.openhab.binding.chatgpt.internal.api.ChatGPTApiClient;
 import org.openhab.binding.chatgpt.internal.api.ChatGPTApiException;
 import org.openhab.binding.chatgpt.internal.api.dto.ChatMessage;
@@ -90,6 +91,8 @@ public class ChatGPTHandler extends BaseThingHandler {
                 double temp = config != null ? config.temperature : DEFAULT_TEMPERATURE;
                 double topP = config != null ? config.topP : DEFAULT_TOP_P;
                 int maxTokens = config != null ? config.maxTokens : DEFAULT_MAX_TOKENS;
+                String reasoningEffort = (config != null && !config.reasoningEffort.isBlank()) ? config.reasoningEffort
+                        : DEFAULT_REASONING_EFFORT;
                 String systemMessage = DEFAULT_SYSTEM_MESSAGE;
 
                 ChatGPTChannelConfiguration channelConfig = channel.getConfiguration()
@@ -115,6 +118,11 @@ public class ChatGPTHandler extends BaseThingHandler {
                     maxTokens = channelMaxTokens;
                 }
 
+                String channelReasoningEffort = channelConfig.reasoningEffort;
+                if (channelReasoningEffort != null && !channelReasoningEffort.isBlank()) {
+                    reasoningEffort = channelReasoningEffort;
+                }
+
                 String channelSystemMessage = channelConfig.systemMessage;
                 if (channelSystemMessage != null && !channelSystemMessage.isBlank()) {
                     systemMessage = channelSystemMessage;
@@ -122,12 +130,11 @@ public class ChatGPTHandler extends BaseThingHandler {
 
                 try {
                     ChatResponse response = client.sendPrompt(model, lastPrompt, systemMessage, temp, topP, maxTokens,
-                            timeout);
+                            reasoningEffort, timeout);
                     processChatResponse(channelUID, response);
                     updateStatus(ThingStatus.ONLINE);
                 } catch (ChatGPTApiException e) {
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                            "@text/offline.communication-error");
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.communication-error");
                     logger.debug("Request to OpenAI failed: {}", e.getMessage(), e);
                 }
             }
@@ -169,7 +176,7 @@ public class ChatGPTHandler extends BaseThingHandler {
         if (channel != null) {
             ChatGPTChannelConfiguration channelConfig = channel.getConfiguration()
                     .as(ChatGPTChannelConfiguration.class);
-            if (channelConfig.requestTimeout != null) {
+            if (channelConfig.requestTimeout != null && isValidTimeout(channelConfig.requestTimeout)) {
                 return channelConfig.requestTimeout;
             }
         }
@@ -187,21 +194,18 @@ public class ChatGPTHandler extends BaseThingHandler {
         String apiKey = c.apiKey;
 
         if (apiKey.isBlank() && isTokenRequiredEndpoint(baseUrl)) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/offline.configuration-error");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/offline.configuration-error");
             return;
         }
 
         if (!isValidTimeout(c.requestTimeout)) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/requestTimeout.configuration-error");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/requestTimeout.configuration-error");
             return;
         }
         if (thing.getChannels().stream()
                 .map(channel -> channel.getConfiguration().as(ChatGPTChannelConfiguration.class))
                 .anyMatch(config -> !isValidTimeout(config.requestTimeout))) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/requestTimeout.configuration-error");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/requestTimeout.configuration-error");
             return;
         }
 
@@ -220,12 +224,10 @@ public class ChatGPTHandler extends BaseThingHandler {
                     updateStatus(ThingStatus.ONLINE);
                     this.models = List.copyOf(apiModels);
                 } else {
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                            "@text/offline.communication-error");
+                    updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.communication-error");
                 }
             } catch (ChatGPTApiException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "@text/offline.communication-error");
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/offline.communication-error");
                 logger.debug("Fetching models failed: {}", e.getMessage(), e);
             }
         });
@@ -261,10 +263,10 @@ public class ChatGPTHandler extends BaseThingHandler {
 
     @Override
     public Collection<Class<? extends ThingHandlerService>> getServices() {
-        return List.of(ChatGPTModelOptionProvider.class, ChatGPTHLIService.class);
+        return List.of(ChatGPTModelOptionProvider.class, ChatGPTActions.class, ChatGPTHLIService.class);
     }
 
-    boolean isValidTimeout(@Nullable Integer timeout) {
+    public static boolean isValidTimeout(@Nullable Integer timeout) {
         return timeout == null || timeout > 0;
     }
 }

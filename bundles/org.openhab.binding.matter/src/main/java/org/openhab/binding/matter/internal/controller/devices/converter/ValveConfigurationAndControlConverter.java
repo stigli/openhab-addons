@@ -156,7 +156,10 @@ public class ValveConfigurationAndControlConverter extends GenericConverter<Valv
                     // as that null write rather than an out-of-constraint 0 the device should reject.
                     handler.writeAttribute(endpointNumber, ValveConfigurationAndControlCluster.CLUSTER_NAME,
                             ValveConfigurationAndControlCluster.ATTRIBUTE_DEFAULT_OPEN_DURATION,
-                            seconds == 0 ? "null" : String.valueOf(seconds));
+                            seconds == 0 ? "null" : String.valueOf(seconds)).exceptionally(e -> {
+                                logger.debug("Failed to set default open duration: {}", e.getMessage());
+                                return Void.TYPE.cast(null);
+                            });
                 }
                 break;
             default:
@@ -187,7 +190,7 @@ public class ValveConfigurationAndControlConverter extends GenericConverter<Valv
                 break;
             case ValveConfigurationAndControlCluster.ATTRIBUTE_REMAINING_DURATION:
                 derivedCloseTime = deriveCloseTime(
-                        message.value instanceof Number remaining ? remaining.intValue() : null);
+                        message.value instanceof Number remaining ? remaining.longValue() : null);
                 updateCloseTime();
                 break;
             case ValveConfigurationAndControlCluster.ATTRIBUTE_DEFAULT_OPEN_DURATION:
@@ -303,7 +306,7 @@ public class ValveConfigurationAndControlConverter extends GenericConverter<Valv
      * Derives the close time as RemainingDuration is reported. The duration is an offset from that report, so it is
      * converted once, here, rather than re-based on a later clock reading.
      */
-    private @Nullable Instant deriveCloseTime(@Nullable Integer remaining) {
+    private @Nullable Instant deriveCloseTime(@Nullable Long remaining) {
         return remaining == null || remaining <= 0 ? null : Instant.now().plusSeconds(remaining);
     }
 
