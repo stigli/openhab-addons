@@ -21,7 +21,8 @@ For more information on the Matter specification, see the [Matter Ecosystem Over
 
 This binding uses the excellent [matter.js](https://github.com/project-chip/matter.js) implementation of the Matter 1.6.1 protocol.
 
-As such, this binding requires Node.js 22.13 or newer and will attempt to download and cache Node.js 24 when started if a suitable version is not already installed on the system.
+As such, this binding requires Node.js 20.19 or newer in the 20.x line, or 22.13 or newer, and will attempt to download and cache Node.js 24 (22 on 32-bit ARM) when started if a suitable version is not already installed on the system.
+A system installed Node.js 20 is only used when no newer version can be downloaded and run, or found in the cache.
 Alpine Linux users (typically docker) and those on older Linux distributions will need to install this manually as the official NodeJS versions are not compatible.
 
 Matter state, including pairings, is stored in `$OPENHAB_USERDATA/matter`.
@@ -303,6 +304,8 @@ Possible channels include:
 | electricalenergymeasurement-periodicenergyimported-energy           | Number:Energy            | Periodic Energy Imported     | The periodic energy imported measurement                                                                                                                                                                                                                             | Energy           | true     | %.1f %unit% |                                                                                                                                                                      |
 | electricalpowermeasurement-activecurrent                            | Number:ElectricCurrent   | Active Current               | The active current measurement in amperes                                                                                                                                                                                                                            | Energy           | true     | %.1f %unit% |                                                                                                                                                                      |
 | electricalpowermeasurement-activepower                              | Number:Power             | Active Power                 | The active power measurement in watts                                                                                                                                                                                                                                | Energy           | true     | %.1f %unit% |                                                                                                                                                                      |
+| electricalpowermeasurement-rmscurrent                               | Number:ElectricCurrent   | RMS Current                  | The RMS current measurement in amperes                                                                                                                                                                                                                               | Energy           | true     | %.1f %unit% |                                                                                                                                                                      |
+| electricalpowermeasurement-rmsvoltage                               | Number:ElectricPotential | RMS Voltage                  | The RMS voltage measurement in volts                                                                                                                                                                                                                                 | Energy           | true     | %.2f %unit% |                                                                                                                                                                      |
 | electricalpowermeasurement-voltage                                  | Number:ElectricPotential | Voltage                      | The voltage measurement in volts                                                                                                                                                                                                                                     | Energy           | true     | %.2f %unit% |                                                                                                                                                                      |
 | fancontrol-fanmode                                                  | Number                   | Fan Mode                     | Set the fan mode                                                                                                                                                                                                                                                     | HVAC             |          |             | 0=Off, 1=Low, 2=Medium, 3=High, 4=On, 5=Auto                                                                                                                         |
 | fancontrol-mode                                                     | Number                   | Fan Control Mode             | The current mode of the fan                                                                                                                                                                                                                                          | HVAC             |          |             |                                                                                                                                                                      |
@@ -450,6 +453,18 @@ ON, OFF and 0% brightness commands to lights use the device's ON or OFF transiti
 
 openHAB writes its Device Default Transition Time to the device when it connects.
 This replaces any change made by another controller while openHAB was disconnected.
+
+## Time Synchronization
+
+openHAB automatically sets the clock of devices that support the Matter Time Synchronization cluster.
+Devices that also support time zones get the time zone configured in the openHAB regional settings, including upcoming daylight saving changes.
+
+The time is sent when a device connects, when it reports that it lost its time, once a day, after a daylight saving change, and when the time zone of openHAB changes.
+Battery-powered devices that sleep most of the time are updated when they wake up.
+Only devices that were added as a Thing are updated.
+A device can ignore the time from openHAB if it has a time source it prefers.
+
+Make sure that the clock of the openHAB host is correct, for example by using NTP.
 
 ## Door Lock Management
 
