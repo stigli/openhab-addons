@@ -54,7 +54,7 @@ public class MS08 extends Device {
             case Broadcast_Sensors_Status_Automatically:
                 setTemperatureValue(p.data[0] - 20);
                 setBrightnessValue(ushort(p.data[1], p.data[2]));
-                setMotionSensorValue(p.data[4] == 1 ? StopMoveType.MOVE : StopMoveType.STOP);
+                setMotionSensorValue(p.data[3] == 1 ? StopMoveType.MOVE : StopMoveType.STOP);
                 setDryContactValue(1, p.data[5] == 1 ? OpenClosedType.CLOSED : OpenClosedType.OPEN);
                 setDryContactValue(2, p.data[6] == 1 ? OpenClosedType.CLOSED : OpenClosedType.OPEN);
                 break;
