@@ -258,10 +258,9 @@ Thing ML01 1101 [Subnet=1, DeviceID=101] {
 }
 ```
 
-**Valid switch number range:** HDL documents the overall Universal Switch range as 1-248. On a Logic module
-(`ML01`) specifically, numbers 201-248 are reserved for that purpose (2 per Logic module) - use a number in
-that sub-range there, not 1-200. For other panels (`MPL8_48_FH`, `MFH06`), 1-200 is the general range,
-though what's actually assigned to a given number is entirely down to your HDL Setup Tool project.
+**Valid switch number range:** 1-248. What's actually assigned to a given number is entirely down to your HDL
+Setup Tool project, so pick one that isn't already used there. A Logic module (`ML01`) is not limited to the
+201-248 range: number 150 is confirmed working on real hardware.
 
 The channel id (`UVSwitch201` above) is yours to choose - it doesn't have to match the switch number, though
 keeping them aligned makes `.items` files easier to read. **Note for existing setups:** earlier versions of

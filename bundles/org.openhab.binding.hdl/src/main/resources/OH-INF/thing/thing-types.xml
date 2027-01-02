@@ -11,9 +11,9 @@
 		<description>Device type for this Logic Panel. Add a "UVSwitch" channel per universal switch number you
 			need (see the
 			UVSwitch channel-type's "switchNumber" parameter) - there's no fixed channel list
-			here. HDL reserves universal switch
-			numbers 201-248 specifically for Logic modules (2 per module),
-			so switchNumber should be in that range here.</description>
+			here. Pick a number
+			that is not
+			already used in the HDL Setup Tool project.</description>
 		<channels>
 			<channel id="time" typeId="dateTime"></channel>
 		</channels>
@@ -797,11 +797,9 @@
 			<parameter name="switchNumber" type="integer" min="1" max="248" required="true">
 				<label>Switch Number</label>
 				<description>Which HDL universal switch number this channel represents (see the HDL Setup Tool).
-					HDL's documented
-					range is 1-248; on a Logic module (ML01) specifically, only 201-248 are
-					valid (each Logic module gets 2 reserved
-					numbers in that range) - numbers below 201 won't
-					mean anything there.
+					The range is
+					1-248.
+					Pick a number that is not already used in the HDL Setup Tool project.
 				</description>
 			</parameter>
 		</config-description>
